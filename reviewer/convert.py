@@ -10,9 +10,21 @@ Only the Python standard library is used, so this runs inside KiCad's bundled Py
 import re
 import xml.etree.ElementTree as ET
 
+from .rules import CRITICAL
+
 # Single-pin nets that KiCad names "unconnected-(U1-RESET-Pad29)" are dropped to save
-# tokens, unless they belong to a critical pin the "floating" rule cares about.
-KEEP_UNCONNECTED = re.compile(r"RESET|RST|\bEN\b|BOOT", re.I)
+# tokens, unless they belong to a critical pin the "floating" rule cares about
+# (same pattern as the rule). Pins with an intentional no-connect flag are always dropped.
+KEEP_UNCONNECTED = CRITICAL
+
+
+# Connector parts: KiCad "Connector*" libraries/footprints, or "CONN" in a third-party name
+# (e.g. easyeda2kicad:CONN-SMD_HC-1.25-8PWT).
+CONNECTOR = re.compile(r"(^|[:_\-])conn", re.I)
+
+
+class NetlistFormatError(ValueError):
+    """The input is not a netlist this tool can read."""
 
 
 def parse_kicad_xml(path):
@@ -22,16 +34,25 @@ def parse_kicad_xml(path):
     meta  = {"power_pins": {net: {refs with a power_in pin on it}},
              "sink_pins":  {net: {refs with an open-collector/open-emitter pin on it}},
              "no_board":   {refs that never get a footprint: simulation sources, DNP,
-                            "exclude from board"}}
+                            "exclude from board"},
+             "connectors": {refs from a Connector* library or with a Connector* footprint}}
     (KiCad writes pin types and properties into the XML; the compact text format has none.)
     """
     root = ET.parse(path).getroot()
-    comps, no_board = [], set()
+    if root.tag != "export":
+        raise NetlistFormatError(f"{path}: not a KiCad XML netlist (root <{root.tag}>)")
+    comps, no_board, connectors = [], set(), set()
     for c in root.iter("comp"):
+        if not c.get("ref"):
+            continue
         value = (c.findtext("value") or "").strip().replace(" ", "_")
         footprint = (c.findtext("footprint") or "").strip()
         comps.append((c.get("ref"), value, footprint))
         props = {p.get("name"): p.get("value") for p in c.iter("property")}
+        src = c.find("libsource")
+        lib_part = f'{src.get("lib", "")}:{src.get("part", "")}' if src is not None else ""
+        if CONNECTOR.search(lib_part) or CONNECTOR.search(footprint):
+            connectors.add(c.get("ref"))
         if (props.get("Sim.Device") in ("V", "I") or "exclude_from_board" in props
                 or "dnp" in props):
             no_board.add(c.get("ref"))
@@ -40,21 +61,27 @@ def parse_kicad_xml(path):
     for n in (nets_el.iter("net") if nets_el is not None else []):
         name = n.get("name") or ""
         nodes = [f'{x.get("ref")}.{x.get("pin")}' for x in n.iter("node")]
-        if name.startswith("unconnected-") and not KEEP_UNCONNECTED.search(name):
-            continue
-        nets.append((name, nodes))
         types = [(x.get("ref"), x.get("pintype") or "") for x in n.iter("node")]
+        if name.startswith("unconnected-"):
+            pin_name = name[len("unconnected-("):].rsplit("-Pad", 1)[0]
+            intentional = any("no_connect" in t for _r, t in types)
+            if intentional or not KEEP_UNCONNECTED.search(pin_name.split("-", 1)[-1]):
+                continue
+        nets.append((name, nodes))
         pw = {r for r, t in types if t.startswith("power_in")}
         sk = {r for r, t in types if t.startswith(("open_collector", "open_emitter"))}
         if pw:
             power_pins[name] = pw
         if sk:
             sink_pins[name] = sk
-    return comps, nets, {"power_pins": power_pins, "sink_pins": sink_pins, "no_board": no_board}
+    return comps, nets, {"power_pins": power_pins, "sink_pins": sink_pins, "no_board": no_board,
+                         "connectors": connectors}
 
 
 def parse_text(text):
     """Parse the compact COMPONENTS/NETS text back into (comps, nets)."""
+    if "COMPONENTS:" not in text or "NETS:" not in text:
+        raise NetlistFormatError("not a compact netlist (missing COMPONENTS:/NETS: headers)")
     comps, nets, section = [], [], None
     for line in text.splitlines():
         line = line.strip()
@@ -67,13 +94,16 @@ def parse_text(text):
             section = "n"
             continue
         if section == "c":
-            m = re.match(r"(\S+)\s+(.*?)\s+fp=(\S*)$", line)
+            m = re.match(r"(\S+)\s+(.*?)\s+fp=(.*)$", line)
             if m:
                 ref, value, fp = m.groups()
                 comps.append((ref, value, "" if fp == "<none>" else fp))
         elif section == "n":
-            name, _, rest = line.rpartition(": ") if ": " in line else (line.rstrip(":"), "", "")
-            nets.append((name, rest.split()))
+            if line.endswith(":"):                      # net with no nodes
+                nets.append((line[:-1], []))
+            else:
+                name, _, rest = line.rpartition(": ")
+                nets.append((name, rest.split()))
     return comps, nets
 
 
@@ -84,10 +114,18 @@ def to_text(comps, nets):
 
 
 def load(path):
-    """Load a .xml / .net (XML) netlist or a compact .txt netlist -> (comps, nets, meta or None)."""
-    with open(path, encoding="utf-8", errors="replace") as f:
-        head = f.read(200).lstrip()
+    """Load a KiCad XML netlist or a compact .txt netlist -> (comps, nets, meta or None).
+
+    KiCad's default s-expression netlist (.net) is rejected with a clear error instead of
+    being misread as an empty board.
+    """
+    with open(path, encoding="utf-8-sig", errors="replace") as f:     # -sig strips a BOM
+        text = f.read()
+    head = text.lstrip()[:200]
     if head.startswith("<"):
         return parse_kicad_xml(path)
-    with open(path, encoding="utf-8") as f:
-        return (*parse_text(f.read()), None)
+    if head.startswith("(export"):
+        raise NetlistFormatError(
+            f"{path} is a KiCad s-expression netlist. Export XML instead: "
+            "kicad-cli sch export netlist --format kicadxml -o netlist.xml board.kicad_sch")
+    return (*parse_text(text), None)

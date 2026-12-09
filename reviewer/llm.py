@@ -1,7 +1,7 @@
 """Client for the fine-tuned model served by Ollama (standard library only).
 
 Set up once:
-    hf download 1Manu/kicad-reviewer-qwen2.5-3b --local-dir kr --include "*.gguf" "Modelfile"
+    hf download 1Manu/kicad-reviewer-qwen2.5-3b --local-dir kr --include "*.gguf" --include "Modelfile"
     cd kr && ollama create kicad-reviewer -f Modelfile
 """
 import json

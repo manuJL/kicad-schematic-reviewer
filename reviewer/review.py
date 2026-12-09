@@ -1,10 +1,12 @@
 """Hybrid reviewer: rule engine + fine-tuned model, plus a command-line interface.
 
 Usage:
-    python -m reviewer.review board.kicad_sch        # needs kicad-cli on PATH
+    python -m reviewer.review board.kicad_sch        # needs kicad-cli (KiCad 7+)
     python -m reviewer.review netlist.xml            # KiCad XML netlist
     python -m reviewer.review netlist.txt            # compact COMPONENTS/NETS text
-    python -m reviewer.review board.kicad_sch --rules-only --json
+    python -m reviewer.review board.kicad_sch --rules-only --json --fail-on high
+
+Exit codes: 0 = no issues at or above --fail-on, 1 = issues found, 2 = error.
 """
 import argparse
 import json
@@ -18,24 +20,50 @@ from .convert import load, to_text
 from .llm import ask_model
 from .rules import check
 
+SEVERITIES = ("low", "medium", "high")
 
-def export_xml(sch_path):
-    """Export a .kicad_sch to a KiCad XML netlist using kicad-cli."""
+
+def find_kicad_cli():
     # On Windows/macOS kicad-cli is usually next to the KiCad executable, not on PATH.
-    cli = shutil.which("kicad-cli") or next(
-        (c for c in (os.path.join(os.path.dirname(sys.executable), n) for n in ("kicad-cli", "kicad-cli.exe"))
-         if os.path.isfile(c)), None)
+    return shutil.which("kicad-cli") or next(
+        (c for c in (os.path.join(os.path.dirname(sys.executable), n)
+                     for n in ("kicad-cli", "kicad-cli.exe")) if os.path.isfile(c)), None)
+
+
+def export_xml(sch_path, out_dir=None):
+    """Export a .kicad_sch to a KiCad XML netlist with kicad-cli; return the file path."""
+    cli = find_kicad_cli()
     if not cli:
         raise RuntimeError("kicad-cli not found. Install KiCad 7+ or pass an exported XML netlist.")
-    out = os.path.join(tempfile.gettempdir(), "kicad_review_netlist.xml")
-    subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadxml", "-o", out, sch_path],
-                   check=True, capture_output=True)
+    out_dir = out_dir or tempfile.mkdtemp(prefix="kicad_review_")
+    out = os.path.join(out_dir, "netlist.xml")
+    r = subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadxml", "-o", out, sch_path],
+                       capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.isfile(out):
+        msg = (r.stderr or r.stdout or "").strip()
+        raise RuntimeError(f"kicad-cli netlist export failed (exit {r.returncode}): {msg}")
     return out
 
 
-# The model was trained with a 1,536-token context (prompt + answer). Rough estimate:
-# ~3.5 characters per token for netlist text; keep room for the system prompt and answer.
+# The model was trained with a 1,536-token context (prompt + answer). Keep room for the
+# system prompt and the answer. ~3.5 characters per token for netlist text.
 MAX_MODEL_TOKENS = 1100
+
+
+def estimate_tokens(text):
+    return int(len(text) / 3.5)
+
+
+def _clean_ai_issue(i):
+    """Coerce a model-produced issue into the expected shape, or return None."""
+    if not isinstance(i, dict):
+        return None
+    rule, ref = i.get("rule"), i.get("ref")
+    if not isinstance(rule, str) or not isinstance(ref, (str, int)) or not rule or ref == "":
+        return None
+    sev = i.get("severity")
+    sev = sev.lower() if isinstance(sev, str) and sev.lower() in SEVERITIES else "medium"
+    return {"rule": rule, "ref": str(ref), "severity": sev, "source": "ai"}
 
 
 def review_netlist(comps, nets, use_llm=True, meta=None):
@@ -43,8 +71,8 @@ def review_netlist(comps, nets, use_llm=True, meta=None):
     issues = [dict(i, source="rules") for i in check(comps, nets, meta)]
     notes = []
     text = to_text(comps, nets)
-    if use_llm and len(text) / 3.5 > MAX_MODEL_TOKENS:
-        notes.append(f"Board too large for the AI model (~{int(len(text) / 3.5)} tokens; it was trained "
+    if use_llm and estimate_tokens(text) > MAX_MODEL_TOKENS:
+        notes.append(f"Board too large for the AI model (~{estimate_tokens(text)} tokens; it was trained "
                      f"on boards up to ~{MAX_MODEL_TOKENS}). Rules only.")
         use_llm = False
     if use_llm:
@@ -53,21 +81,30 @@ def review_netlist(comps, nets, use_llm=True, meta=None):
             notes.append("AI model unavailable (is Ollama running with 'kicad-reviewer'?). Rules only.")
         else:
             seen = {(i["rule"], i["ref"]) for i in issues}
-            flagged_rules = {i["rule"] for i in issues}
-            for i in llm:
-                key = (i.get("rule"), i.get("ref"))
-                # The model reports decoupling per IC; the rules report it per rail. Skip duplicates.
-                if key in seen or (i.get("rule") == "decoupling" and "decoupling" in flagged_rules):
+            rule_flagged = {i["rule"] for i in issues}
+            for raw in llm:
+                i = _clean_ai_issue(raw)
+                if i is None:
                     continue
-                issues.append({"rule": i["rule"], "ref": i["ref"],
-                               "severity": i.get("severity", "medium"), "source": "ai"})
+                key = (i["rule"], i["ref"])
+                # The v1 model reports decoupling per IC while the rules report it per rail.
+                if key in seen or (i["rule"] == "decoupling" and "decoupling" in rule_flagged):
+                    continue
+                seen.add(key)
+                issues.append(i)
     return issues, notes
 
 
 def review_path(path, use_llm=True):
+    tmp = None
     if path.endswith(".kicad_sch"):
-        path = export_xml(path)
-    comps, nets, meta = load(path)
+        tmp = tempfile.mkdtemp(prefix="kicad_review_")
+        path = export_xml(path, tmp)
+    try:
+        comps, nets, meta = load(path)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
     return review_netlist(comps, nets, use_llm, meta)
 
 
@@ -78,7 +115,6 @@ EXPLAIN = {
     "footprint": "assign a footprint before generating the PCB",
     "floating": "tie this RESET/EN/BOOT pin to a defined level (e.g. 10k pull-up)",
 }
-
 
 LOW_HINT = {
     "i2c_pullup": "line leaves the board; make sure pull-ups exist on the other side",
@@ -92,8 +128,10 @@ def format_report(issues, notes=()):
     if not issues:
         lines.append("No issues found.")
     for i in issues:
-        hint = (LOW_HINT.get(i["rule"]) if i["severity"] == "low" else None) or EXPLAIN.get(i["rule"], "")
-        lines.append(f"[{i['severity'].upper():6}] {i['rule']:13} {i['ref']:14} ({i['source']}) - {hint}")
+        rule, ref = str(i.get("rule", "?")), str(i.get("ref", "?"))
+        sev = str(i.get("severity", "medium"))
+        hint = (LOW_HINT.get(rule) if sev == "low" else None) or EXPLAIN.get(rule, "")
+        lines.append(f"[{sev.upper():6}] {rule:13} {ref:14} ({i.get('source', '?')}) - {hint}")
     return "\n".join(lines)
 
 
@@ -102,11 +140,18 @@ def main(argv=None):
     ap.add_argument("path", help=".kicad_sch, KiCad XML netlist, or compact .txt netlist")
     ap.add_argument("--rules-only", action="store_true", help="do not call the AI model")
     ap.add_argument("--json", action="store_true", help="print JSON instead of a text report")
+    ap.add_argument("--fail-on", choices=SEVERITIES, default="low",
+                    help="lowest severity that makes the exit code 1 (default: low)")
     a = ap.parse_args(argv)
-    issues, notes = review_path(a.path, use_llm=not a.rules_only)
+    try:
+        issues, notes = review_path(a.path, use_llm=not a.rules_only)
+    except Exception as e:  # noqa: BLE001 - report any failure as exit code 2
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     print(json.dumps({"issues": issues, "notes": notes}, indent=2) if a.json
           else format_report(issues, notes))
-    return 1 if issues else 0
+    threshold = SEVERITIES.index(a.fail_on)
+    return 1 if any(SEVERITIES.index(i["severity"]) >= threshold for i in issues) else 0
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ def main():
         z.write(os.path.join(ROOT, "kicad_plugin/plugins/__init__.py"), "plugins/__init__.py")
         z.write(os.path.join(ROOT, "kicad_plugin/plugins/icon.png"), "plugins/icon.png")
         z.write(os.path.join(ROOT, "kicad_plugin/resources/icon.png"), "resources/icon.png")
+        z.write(os.path.join(ROOT, "kicad_plugin/bom_hook.py"), "plugins/bom_hook.py")
         for f in sorted(os.listdir(os.path.join(ROOT, "reviewer"))):
             if f.endswith(".py"):
                 z.write(os.path.join(ROOT, "reviewer", f), f"plugins/reviewer/{f}")

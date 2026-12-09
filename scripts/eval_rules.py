@@ -18,7 +18,7 @@ def norm(issues):
     return {("decoupling", "*") if i["rule"] == "decoupling" else (i["rule"], i["ref"]) for i in issues}
 
 
-def main(path="data/test.jsonl"):
+def main(path=os.path.join(os.path.dirname(__file__), "..", "data", "test.jsonl")):
     rows = [json.loads(line) for line in open(path)]
     exact = 0
     tp, fp, fn = Counter(), Counter(), Counter()

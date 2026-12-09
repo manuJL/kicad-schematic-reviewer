@@ -12,7 +12,7 @@ from collections import Counter
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from reviewer.convert import load, to_text  # noqa: E402
-from reviewer.review import export_xml  # noqa: E402
+from reviewer.review import estimate_tokens, export_xml  # noqa: E402
 from reviewer.rules import check  # noqa: E402
 
 
@@ -32,7 +32,7 @@ def main(root, details=False):
         issues = check(comps, nets, meta)
         by = Counter(f"{i['rule']}:{i['severity']}" for i in issues)
         total.update(by)
-        tokens = len(to_text(comps, nets)) // 4
+        tokens = estimate_tokens(to_text(comps, nets))
         print(f"{name:32} {len(comps):5} parts {len(nets):5} nets ~{tokens:6} tokens  {dict(by) or 'clean'}")
         if details:
             for i in issues:

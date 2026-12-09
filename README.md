@@ -4,7 +4,8 @@
 
 [![Model on Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Model-1Manu%2Fkicad--reviewer--qwen2.5--3b-yellow)](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b)
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
-![KiCad](https://img.shields.io/badge/KiCad-7%20%7C%208%20%7C%209-314cb6)
+![KiCad](https://img.shields.io/badge/KiCad-8%20%7C%209%20%7C%2010-314cb6)
+![Tests](https://img.shields.io/badge/tests-15%20passing-brightgreen)
 ![License](https://img.shields.io/badge/code-MIT-green)
 
 ```text
@@ -39,7 +40,12 @@ KiCad's built-in ERC focuses on electrical pin conflicts. These are the "forgot 
                                          (CLI · Schematic Editor · PCB toolbar)
 ```
 - **Rules are authoritative.** They are exact graph checks, need no GPU, and work even when no model is installed.
+  - They read KiCad's **pin types**: a rail is a net that feeds `power_in` pins, and an IC counts toward a rail only through its power pins.
+  - Nets bridged by **0 Ω resistors or 2-pin jumpers** are followed, but a 0 Ω part never counts as a pull-up or series resistor.
+  - **Simulation sources, DNP and "exclude from board" parts** are skipped, and intentional **no-connect flags** are respected.
+  - Findings that may be fine get **`low`** severity with a hint. Examples: an I2C bus that leaves the board through a connector (the pull-ups may be on the other side), or an LED driven by a current-sink pin.
 - **The model is the extensible layer.** It was trained end to end on the same task. Future versions add checks that are hard to express as rules (component values, datasheet requirements, explanations).
+  It is only called when the board fits its training context (about 1,100 tokens); larger boards are reviewed by the rules alone, with a note.
 
 ## Results
 Held-out test set: 300 synthetic boards (`data/test.jsonl`), generated with a different seed from the training data.
@@ -54,10 +60,33 @@ Held-out test set: 300 synthetic boards (`data/test.jsonl`), generated with a di
 
 ### Finding: the model's remaining error was label ambiguity, not model error
 In the v1 data generator every IC and every decoupling capacitor shares the same supply rail. So when one IC's capacitor is removed, **the netlist doesn't say which IC it was.**
-63 of the 85 decoupling test cases are like this. Guessing among 2–4 ICs predicts about 12% error, which matches the model's 11.7%.
+63 of the 85 decoupling test cases are like this. Guessing among 2–4 ICs predicts about 13% error, close to the model's 11.7%.
 
 **Fix (v2):** `training/train_kicad_v2.py` labels decoupling **per rail** (`"ref": "+3V3"`). That is the only thing a netlist can actually show, since which capacitor serves which IC is a PCB-placement question.
 Checked on 5,000 freshly generated boards, the v2 labels agree with the rule engine **100%**, so every label can be learned. Retraining v2 is on the roadmap.
+
+## Real boards
+Synthetic tests aren't enough, so the rules were also run on **35 real projects: KiCad's official demos** ([gitlab.com/kicad/code/kicad › demos](https://gitlab.com/kicad/code/kicad/-/tree/master/demos)).
+They range from 1 to 1,507 parts and include an NVIDIA Jetson baseboard, a Raspberry Pi CM5 carrier and a VME board.
+```bash
+python scripts/eval_real.py /path/to/kicad/demos --details
+```
+Tuning on these boards removed whole classes of false alarms:
+- SPI `SCLK` mistaken for I2C `SCL`
+- rails named `P3V3`, `+3V3_PI` or `VIN` not recognised
+- I2C pull-ups placed behind 0 Ω links
+- signal nets named after their voltage (`I2C0_SCL_1V8`) treated as rails
+- buses that leave through connectors flagged as errors
+
+**After tuning there are no high-severity I2C, LED or floating-pin findings on any of the 35 boards.** What remains:
+
+| Severity | Findings | What they are |
+|---|---|---|
+| high | 17 × `decoupling` | Rails with fewer capacitors than the ICs they power. Mostly simulation demos (op-amps without supply caps) and older designs that share one capacitor across several chips. Worth a look on a real board. |
+| medium | 33 × `footprint` | Parts without footprints in simulation demos |
+| low | 28 × `i2c_pullup`, 11 × `footprint`, 1 × `led_resistor` | "Please verify": I2C buses that leave the board, simulation-only schematics, an RGB LED driven by a PMIC's current sinks |
+
+The model is skipped on 14 of the 35 boards because they're larger than its training context.
 
 ## Quick start
 No dependencies: standard-library Python only, so it also runs inside KiCad's bundled Python.
@@ -70,13 +99,14 @@ python -m reviewer.review netlist.xml                 # KiCad XML netlist
 python -m reviewer.review netlist.txt --rules-only    # compact text, no AI
 python -m reviewer.review my_board.kicad_sch --json   # machine-readable output
 ```
-The exit code is `1` when issues are found, so you can use it in CI or pre-commit.
+Exit codes: `0` = clean, `1` = issues at or above `--fail-on` (default `low`), `2` = error. That makes it usable in CI or pre-commit, e.g. `--fail-on high`.
+Only **XML** netlists are accepted. KiCad's default s-expression `.net` is rejected with a clear message instead of being misread as an empty board.
 
 ### Optional: enable the AI model (offline, about 1.9 GB)
 ```bash
 # install Ollama: https://ollama.com
 pip install -U huggingface_hub
-hf download 1Manu/kicad-reviewer-qwen2.5-3b --local-dir kr --include "*.gguf" "Modelfile"
+hf download 1Manu/kicad-reviewer-qwen2.5-3b --local-dir kr --include "*.gguf" --include "Modelfile"
 cd kr && ollama create kicad-reviewer -f Modelfile
 ```
 Without the model the reviewer prints a note and runs rules only.
@@ -84,7 +114,7 @@ Without the model the reviewer prints a note and runs rules only.
 ## Use it inside KiCad
 > **Status: beta.** The core is unit-tested; the KiCad GUI integrations below still need testing across KiCad versions. Please open an issue if something breaks.
 
-### Option A: Schematic Editor (KiCad 7/8/9)
+### Option A: Schematic Editor (KiCad 7, 8, 9, 10)
 1. Schematic Editor → **Tools → Generate Legacy Bill of Materials** (older versions: *Generate BOM*) → **+**
 2. Command line:
    ```
@@ -98,17 +128,17 @@ Selects the affected footprints on the board.
 python scripts/build_pcm.py        # → dist/kicad-schematic-reviewer-0.1.0-pcm.zip
 ```
 KiCad → **Plugin and Content Manager → Install from File…** → choose the zip → PCB Editor → **Tools → External Plugins → Refresh Plugins**.
-This uses the `pcbnew` ActionPlugin API (KiCad 6–9). It is deprecated in KiCad 9 in favour of the IPC API, and a port is planned.
+This uses the `pcbnew` ActionPlugin (SWIG) API. It works in **KiCad 8, 9 and 10** (checked against the KiCad 10.0.8 Python API). KiCad 11 removes this API in favour of the new IPC API, so the package is marked for KiCad < 11, and an IPC port is planned.
 
 ## Repository layout
 ```
 reviewer/          convert.py (KiCad XML/text → netlist), rules.py, llm.py (Ollama), review.py (merge + CLI)
 kicad_plugin/      bom_hook.py (Schematic Editor), plugins/__init__.py (PCB toolbar), metadata.json, icons
 training/          train_kicad_free.py (v1, the published model), train_kicad_v2.py (per-rail decoupling labels)
-scripts/           eval_rules.py, build_pcm.py
+scripts/           eval_rules.py (synthetic test set), eval_real.py (real KiCad projects), build_pcm.py
 examples/          esp32_sensor_board.xml (KiCad XML with 5 planted bugs), sample_netlist.txt
 data/              test.jsonl (300 held-out boards), base/finetuned scores
-tests/             python -m unittest discover -s tests
+tests/             15 unit tests: python -m unittest discover -s tests
 ```
 
 ## Training (v1)
@@ -118,9 +148,10 @@ It ran for 2 epochs with max length 1,536, entirely on the **free Colab T4**, wi
 Details: [model card](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b).
 
 ## Limitations
-- The model is trained on **synthetic** netlists; it hasn't yet been evaluated on real open-source boards.
-- The model's 1,536-token context is too small for large schematics. The rule engine has no such limit.
-- Heuristics depend on naming: supply nets (`+3V3`, `VCC`…), `SDA/SCL`, reference prefixes (`U`, `C`, `R`, `D`).
+- The **rules** are tuned on 35 real boards; the **model** has only been trained and tested on synthetic netlists.
+- The model's 1,536-token context is too small for most real schematics (the rules have no limit).
+- Some heuristics still depend on names and reference prefixes: `SDA/SCL`, `RESET/EN/BOOT`, `U/IC`, `R`, `C`, `D/LED`. Supply detection uses pin types when available.
+- `decoupling` counts capacitors per rail; it can't check placement or values.
 - Five rules only. This is a pre-flight checklist, not a replacement for ERC/DRC or a human review.
 
 ## Roadmap
@@ -128,10 +159,10 @@ Details: [model card](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b).
 - [x] Rule engine, KiCad XML converter, CLI, tests
 - [x] Schematic Editor hook, PCB toolbar plugin, PCM package
 - [x] v2 labels (per-rail decoupling)
-- [ ] Retrain v2; evaluate on 20+ real open-source KiCad projects
-- [ ] Auto-label real schematics with the rule engine to build real training data
-- [ ] New rules: crystal load caps, regulator input/output caps, pull-up values, LED resistor value
-- [ ] Port to the KiCad IPC API; MCP tool `review_schematic`
+- [x] Rules tuned and evaluated on 35 real KiCad projects
+- [ ] Retrain the model on v2 labels and on real boards labelled by the rule engine
+- [ ] More checks (USB-C, crystals, regulators, protection)
+- [ ] KiCad IPC API plugin (KiCad 11)
 
 ## License
 Code: MIT (see `LICENSE`). The model weights on Hugging Face are derived from Qwen2.5-3B-Instruct and follow the Qwen Research License.

@@ -5,14 +5,30 @@
   "description_full": "Checks a schematic for missing decoupling capacitors, I2C pull-ups, LED series resistors, missing footprints and floating RESET/EN/BOOT pins. A deterministic rule engine always runs; a fine-tuned Qwen2.5-3B model (huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b) adds findings when Ollama is running locally. Adds a toolbar button to the PCB Editor that selects the affected footprints.",
   "identifier": "com.github.manujl.kicad-schematic-reviewer",
   "type": "plugin",
-  "author": { "name": "manuJL", "contact": { "github": "https://github.com/manuJL" } },
+  "author": {
+    "name": "manuJL",
+    "contact": {
+      "github": "https://github.com/manuJL"
+    }
+  },
   "license": "MIT",
   "resources": {
     "homepage": "https://github.com/manuJL/kicad-schematic-reviewer",
     "model": "https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b"
   },
-  "tags": ["review", "ai", "erc", "schematic"],
+  "tags": [
+    "review",
+    "ai",
+    "erc",
+    "schematic"
+  ],
   "versions": [
-    { "version": "0.1.0", "status": "testing", "kicad_version": "8.0" }
+    {
+      "version": "0.2.0",
+      "status": "testing",
+      "kicad_version": "8.0",
+      "kicad_version_max": "10.99",
+      "runtime": "swig"
+    }
   ]
 }
