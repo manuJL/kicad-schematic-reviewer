@@ -17,6 +17,9 @@ $ python -m reviewer.review examples/esp32_sensor_board.xml
 [HIGH  ] led_resistor  D1             (rules) - add a series resistor to limit the LED current
 ```
 
+![AI Schematic Review running in the KiCad 10 PCB Editor](docs/kicad_plugin_result.png)
+*The plugin running in the KiCad 10.0.8 PCB Editor on KiCad's `pic_programmer` demo: two rails share too few decoupling capacitors.*
+
 ## What it checks
 | Rule | Finds |
 |---|---|
@@ -173,7 +176,8 @@ cd kr && ollama create kicad-reviewer -f Modelfile
 Without the model the reviewer prints a note and runs rules only.
 
 ## Use it inside KiCad
-> **Status: beta.** The core is unit-tested and the plugin code is checked against KiCad 10.0.8's Python API. Clicking through the KiCad GUI still needs testing across versions. Please open an issue if something breaks.
+> **Tested in KiCad 10.0.8:** installed with the Plugin and Content Manager, and the PCB Editor toolbar button reviewed a real project (screenshot above).
+> Not yet tested by hand: KiCad 8/9, Windows/macOS, and the Schematic Editor hook. Please open an issue if something breaks.
 
 ### Option A: Schematic Editor (KiCad 7, 8, 9, 10)
 1. Schematic Editor → **Tools → Generate Legacy Bill of Materials** (older versions: *Generate BOM*) → **+**
@@ -183,8 +187,9 @@ Without the model the reviewer prints a note and runs rules only.
    ```
 3. Click **Generate**. The review appears in the dialog and is saved as `<project>_review.txt`.
 
-### Option B: PCB Editor toolbar button
+### Option B: PCB Editor toolbar button (recommended)
 Selects the affected footprints on the board.
+Easiest: download `kicad-schematic-reviewer-0.2.0-pcm.zip` from the [latest release](https://github.com/manuJL/kicad-schematic-reviewer/releases/latest). Or build it yourself:
 ```bash
 python scripts/build_pcm.py        # → dist/kicad-schematic-reviewer-0.2.0-pcm.zip
 ```
