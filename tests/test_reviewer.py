@@ -33,7 +33,8 @@ class TestReviewer(unittest.TestCase):
         self.assertNotIn("unconnected-(U1-IO0-Pad25)", names)
 
     def test_text_round_trip(self):
-        row = json.loads(open(os.path.join(ROOT, "data/test.jsonl")).readline())
+        with open(os.path.join(ROOT, "data/test.jsonl")) as f:
+            row = json.loads(f.readline())
         comps, nets = parse_text(row["netlist"])
         self.assertEqual(to_text(comps, nets), row["netlist"])
 
@@ -56,7 +57,8 @@ class TestReviewer(unittest.TestCase):
             parse_text("U1 foo fp=bar")
 
     def test_xml_with_bom(self):
-        xml = open(os.path.join(ROOT, "examples/esp32_sensor_board.xml"), encoding="utf-8").read()
+        with open(os.path.join(ROOT, "examples/esp32_sensor_board.xml"), encoding="utf-8") as f:
+            xml = f.read()
         comps, nets, meta = load(_tmp("\ufeff" + xml, ".xml"))
         self.assertEqual(len(check(comps, nets, meta)), 5)
 
@@ -132,14 +134,18 @@ class TestReviewer(unittest.TestCase):
         self.assertEqual(len(check([("U1", "MCU", "fp")], [("unconnected-(U1-CHIP_PU-Pad3)", ["U1.3"])])), 1)
 
     def test_bad_ai_output_is_sanitised(self):
-        junk = [{"rule": "floating", "ref": "U5", "severity": None},
-                {"rule": "floating", "ref": "U5", "severity": "high"},
+        junk = [{"rule": "floating", "ref": "U1", "severity": None},
+                {"rule": "floating", "ref": "U1", "severity": "high"},     # duplicate
+                {"rule": "decoupling", "ref": "IC"},                        # ref not on the board
+                {"rule": "made_up", "ref": "U1"},                           # unknown rule
                 {"rule": "x", "ref": None}, {"rule": "y", "ref": ["a"]}, "nonsense"]
-        comps, nets = parse_text(open(os.path.join(ROOT, "examples/sample_netlist.txt")).read())
+        with open(os.path.join(ROOT, "examples/sample_netlist.txt")) as f:
+            comps, nets = parse_text(f.read())
         with mock.patch.object(review, "ask_model", return_value=junk):
             issues, _ = review.review_netlist(comps, nets)
         ai = [i for i in issues if i["source"] == "ai"]
-        self.assertEqual(ai, [{"rule": "floating", "ref": "U5", "severity": "medium", "source": "ai"}])
+        self.assertEqual(ai, [{"rule": "floating", "ref": "U1", "severity": "low", "source": "ai"}])
+        self.assertIn("unverified", review.format_report(ai))
         review.format_report(issues)  # must not raise
 
     def test_exit_codes(self):

@@ -54,16 +54,23 @@ def estimate_tokens(text):
     return int(len(text) / 3.5)
 
 
-def _clean_ai_issue(i):
-    """Coerce a model-produced issue into the expected shape, or return None."""
+KNOWN_RULES = ("decoupling", "i2c_pullup", "led_resistor", "footprint", "floating")
+
+
+def _clean_ai_issue(i, known_refs):
+    """Validate a model-produced issue, or return None.
+
+    The v1 model was trained on synthetic boards only. On real KiCad boards its decoupling
+    and I2C findings were unreliable (see README, "The AI model on real boards"), so AI
+    findings are kept only if they name a known rule and a part or net that exists, and
+    they are always shown as low-severity, unverified suggestions.
+    """
     if not isinstance(i, dict):
         return None
     rule, ref = i.get("rule"), i.get("ref")
-    if not isinstance(rule, str) or not isinstance(ref, (str, int)) or not rule or ref == "":
+    if rule not in KNOWN_RULES or not isinstance(ref, (str, int)) or str(ref) not in known_refs:
         return None
-    sev = i.get("severity")
-    sev = sev.lower() if isinstance(sev, str) and sev.lower() in SEVERITIES else "medium"
-    return {"rule": rule, "ref": str(ref), "severity": sev, "source": "ai"}
+    return {"rule": rule, "ref": str(ref), "severity": "low", "source": "ai"}
 
 
 def review_netlist(comps, nets, use_llm=True, meta=None):
@@ -82,8 +89,9 @@ def review_netlist(comps, nets, use_llm=True, meta=None):
         else:
             seen = {(i["rule"], i["ref"]) for i in issues}
             rule_flagged = {i["rule"] for i in issues}
+            known_refs = {r for r, _v, _f in comps} | {n for n, _p in nets}
             for raw in llm:
-                i = _clean_ai_issue(raw)
+                i = _clean_ai_issue(raw, known_refs)
                 if i is None:
                     continue
                 key = (i["rule"], i["ref"])
@@ -116,6 +124,8 @@ EXPLAIN = {
     "floating": "tie this RESET/EN/BOOT pin to a defined level (e.g. 10k pull-up)",
 }
 
+AI_HINT = "AI suggestion (unverified): check manually"
+
 LOW_HINT = {
     "i2c_pullup": "line leaves the board; make sure pull-ups exist on the other side",
     "led_resistor": "LED string or open-collector/sink drive; OK if the driver is constant-current",
@@ -130,7 +140,10 @@ def format_report(issues, notes=()):
     for i in issues:
         rule, ref = str(i.get("rule", "?")), str(i.get("ref", "?"))
         sev = str(i.get("severity", "medium"))
-        hint = (LOW_HINT.get(rule) if sev == "low" else None) or EXPLAIN.get(rule, "")
+        if i.get("source") == "ai":
+            hint = AI_HINT
+        else:
+            hint = (LOW_HINT.get(rule) if sev == "low" else None) or EXPLAIN.get(rule, "")
         lines.append(f"[{sev.upper():6}] {rule:13} {ref:14} ({i.get('source', '?')}) - {hint}")
     return "\n".join(lines)
 

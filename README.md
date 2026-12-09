@@ -28,6 +28,13 @@ $ python -m reviewer.review examples/esp32_sensor_board.xml
 
 KiCad's built-in ERC focuses on electrical pin conflicts. These are the "forgot a passive" mistakes beginners (and tired engineers) make, which ERC usually doesn't flag.
 
+**Severity levels**
+| Severity | Meaning |
+|---|---|
+| `high` | Almost certainly a mistake: fix before ordering |
+| `medium` | Likely a mistake (missing footprint, floating reset/enable pin) |
+| `low` | May be fine, please verify: I2C bus that leaves the board, LED string or current-sink drive, simulation-only schematic, any **AI suggestion** |
+
 ## How it works
 ```
 .kicad_sch ──kicad-cli──► XML netlist ──convert.py──► compact COMPONENTS/NETS text
@@ -45,8 +52,10 @@ KiCad's built-in ERC focuses on electrical pin conflicts. These are the "forgot 
   - **Simulation sources, DNP and "exclude from board" parts** are skipped, and intentional **no-connect flags** are respected.
   - Findings that may be fine get **`low`** severity with a hint. Examples: an I2C bus that leaves the board through a connector (the pull-ups may be on the other side), or an LED string or LED driven by a current-sink pin.
   - LEDs, resistors and connectors are recognised from the KiCad **symbol library and footprint**, not only the reference letter. Dev-board modules (Pico, XIAO, SuperMini) and ESD arrays aren't counted as chips needing decoupling, and SPICE testbenches are recognised.
-- **The model is the extensible layer.** It was trained end to end on the same task. Future versions add checks that are hard to express as rules (component values, datasheet requirements, explanations).
-  It is only called when the board fits its training context (about 1,100 tokens); larger boards are reviewed by the rules alone, with a note.
+- **The model is an optional, extensible layer.** It was trained end to end on the same task, and future versions add checks that are hard to express as rules (component values, datasheet requirements, explanations).
+  - It's only called when the board fits its training context (about 1,100 tokens).
+  - Its findings are kept only if they name a known rule and a part or net that exists on the board.
+  - They are shown as **`low`, "AI suggestion (unverified)"**, because the v1 model doesn't yet generalise to real boards (see [below](#the-ai-model-on-real-boards)).
 
 ## Results
 Held-out test set: 300 synthetic boards (`data/test.jsonl`), generated with a different seed from the training data.
@@ -101,6 +110,20 @@ The one false alarm is a battery-holder rail whose capacitor returns to `BAT-` i
 
 The model is skipped on boards larger than its training context (14 of the 35 demos).
 
+## The AI model on real boards
+The v1 model was trained only on synthetic netlists, so it was also run on the **21 KiCad demo boards that fit its context**:
+
+| | Result |
+|---|---|
+| Valid JSON | **21 / 21** |
+| Clean boards correctly reported clean | 2 / 2 |
+| Missing-footprint findings | 19 correct, but incomplete: it names 1–2 parts when 3–39 lack footprints |
+| Decoupling / I2C findings | **0 of 7 correct**: op-amps in SPICE testbenches, a voltage source, a part that doesn't exist, an antenna net |
+| Real problem found by the rules | Missed (sonde xilinx decoupling) |
+
+**Conclusion:** the model learned the synthetic distribution, not real-board judgement. That's why the rule engine is authoritative and AI output is labelled as unverified.
+The next model version will be trained on real boards labelled by the rule engine.
+
 ## Quick start
 No dependencies: standard-library Python only, so it also runs inside KiCad's bundled Python.
 ```bash
@@ -115,6 +138,31 @@ python -m reviewer.review my_board.kicad_sch --json   # machine-readable output
 Exit codes: `0` = clean, `1` = issues at or above `--fail-on` (default `low`), `2` = error. That makes it usable in CI or pre-commit, e.g. `--fail-on high`.
 Only **XML** netlists are accepted. KiCad's default s-expression `.net` is rejected with a clear message instead of being misread as an empty board.
 
+### Command-line reference
+| Option | Effect |
+|---|---|
+| `path` | `.kicad_sch` (exported with kicad-cli), KiCad XML netlist, or compact `.txt` netlist |
+| `--rules-only` | Don't call the AI model |
+| `--json` | Print JSON instead of the text report |
+| `--fail-on low\|medium\|high` | Lowest severity that makes the exit code `1` (default `low`) |
+
+| Environment variable | Default |
+|---|---|
+| `OLLAMA_URL` | `http://localhost:11434/api/chat` |
+| `KICAD_REVIEWER_MODEL` | `kicad-reviewer` |
+
+JSON output (`--json`):
+```json
+{
+  "issues": [
+    {"rule": "decoupling", "ref": "+3V3", "severity": "high", "source": "rules"},
+    {"rule": "floating", "ref": "U1", "severity": "medium", "source": "rules"}
+  ],
+  "notes": []
+}
+```
+`source` is `rules` or `ai`. `notes` explains when the model was skipped (offline, or board too large).
+
 ### Optional: enable the AI model (offline, about 1.9 GB)
 ```bash
 # install Ollama: https://ollama.com
@@ -125,7 +173,7 @@ cd kr && ollama create kicad-reviewer -f Modelfile
 Without the model the reviewer prints a note and runs rules only.
 
 ## Use it inside KiCad
-> **Status: beta.** The core is unit-tested; the KiCad GUI integrations below still need testing across KiCad versions. Please open an issue if something breaks.
+> **Status: beta.** The core is unit-tested and the plugin code is checked against KiCad 10.0.8's Python API. Clicking through the KiCad GUI still needs testing across versions. Please open an issue if something breaks.
 
 ### Option A: Schematic Editor (KiCad 7, 8, 9, 10)
 1. Schematic Editor → **Tools → Generate Legacy Bill of Materials** (older versions: *Generate BOM*) → **+**
@@ -138,10 +186,37 @@ Without the model the reviewer prints a note and runs rules only.
 ### Option B: PCB Editor toolbar button
 Selects the affected footprints on the board.
 ```bash
-python scripts/build_pcm.py        # → dist/kicad-schematic-reviewer-0.1.0-pcm.zip
+python scripts/build_pcm.py        # → dist/kicad-schematic-reviewer-0.2.0-pcm.zip
 ```
 KiCad → **Plugin and Content Manager → Install from File…** → choose the zip → PCB Editor → **Tools → External Plugins → Refresh Plugins**.
 This uses the `pcbnew` ActionPlugin (SWIG) API. It works in **KiCad 8, 9 and 10** (checked against the KiCad 10.0.8 Python API). KiCad 11 removes this API in favour of the new IPC API, so the package is marked for KiCad < 11, and an IPC port is planned.
+
+## Troubleshooting
+| Message | Fix |
+|---|---|
+| `kicad-cli not found` | Install KiCad 7+. On Windows/macOS, `kicad-cli` sits next to the KiCad executable; add it to `PATH`, or pass an exported XML netlist instead |
+| `… is a KiCad s-expression netlist` | Export XML: `kicad-cli sch export netlist --format kicadxml -o netlist.xml board.kicad_sch` |
+| `AI model unavailable … Rules only.` | Start Ollama (`ollama serve`) and create the model (see above), or ignore it: rules still run |
+| `Board too large for the AI model` | Expected for big boards; the rules review the whole board |
+| `kicad-cli netlist export failed (exit 3)` | The schematic couldn't be loaded. Open and save it once in your KiCad version |
+| Toolbar button missing in the PCB Editor | **Tools → External Plugins → Refresh Plugins**; KiCad 8–10 only |
+
+## Development
+```bash
+python -m unittest discover -s tests                 # 20 unit tests
+python scripts/eval_rules.py                         # synthetic test set (300 boards)
+python scripts/eval_real.py /path/to/projects        # any folder of KiCad projects
+python scripts/build_pcm.py                          # plugin package for KiCad's PCM
+```
+Standard library only: please keep it that way, since the plugin runs inside KiCad's bundled Python.
+
+## Changelog
+- **0.2.0** (2026-12):
+  - Rules tuned and hand-verified on 67 real KiCad boards (93% of high/medium findings useful, up from 19%)
+  - Pin-type rail detection, connector/LED/resistor detection from libraries and footprints, `low` severity
+  - 13 code-review fixes; s-expression netlists rejected instead of reported clean; `--fail-on`, exit codes 0/1/2
+  - AI findings validated against the board and labelled unverified; package for KiCad 8–10; 20 tests
+- **0.1.0** (2026-12): first release: rule engine, Ollama client, CLI, Schematic Editor hook, PCB toolbar plugin, v2 training labels
 
 ## Repository layout
 ```
