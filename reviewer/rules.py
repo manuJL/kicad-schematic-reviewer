@@ -31,11 +31,13 @@ SUPPLY_TOKEN = re.compile(
 NOT_SUPPLY = re.compile(
     r"(^|[_.])(EN|ENABLE|FB|SW|ISET|SENSE|DET|PG|PGOOD|GOOD|OK|ADC|MON|CTRL|SEL|BOOT|PHASE|"
     r"MODE\d*|PEN|PWM|TACH|IRQ|INT|ZQ\d*|REF|VREF|ID|FLG|DIS|TX|RX|SCL|SDA|LED\w*)([_.]|$)", re.I)
-GND = re.compile(r"(^|_)([ADPSC]?GND\w*|VSS\w*|0V)$", re.I)
+GND = re.compile(r"(^|_)([ADPSC]?GND[\w+\-]*|VSS[\w+\-]*|0V)$", re.I)
 I2C = re.compile(r"(?<![A-Z])(SDA|SCL)(?![A-Z])")          # not SCLK, SUSCLK, ...
 # Shared with convert.py (which keeps single-pin nets of these pins).
+# EN and RUN only as a whole token (not UART_TX_EN or MOTOR_RUN).
 CRITICAL = re.compile(
-    r"(?<![A-Z])(N?RESET|RESETN|N?RST|NRSTN?|EN|CHIP_EN|BOOT\d?|BOOTSEL)(?![A-Z])", re.I)
+    r"(?<![A-Z])(N?RESET|RESETN|N?RSTN?|CHIP_EN|CHIP_PU|BOOT\d?|BOOTSEL|MCLR|XRES)(?![A-Z])"
+    r"|(?<![A-Z_])(EN|RUN)(?![A-Z_])", re.I)
 
 # ---------------------------------------------------------------- part classification
 ZERO_OHM = re.compile(r"^(R_)?0(\.0+)?(R0?|E|Ω|OHMS?)?(_\w+)?$", re.I)
@@ -45,6 +47,10 @@ RES_REF = re.compile(r"^(R|RN)\d+$")
 CAP_REF = re.compile(r"^C\d+$")
 LED_REF = re.compile(r"^(D|LED)\d+$")
 JUMPER_REF = re.compile(r"^(JP|SB)\d+$")
+# Modules and protection arrays carry their own decoupling / need none.
+NOT_DECOUPLED = re.compile(
+    r"pico|xiao|supermini|devkit|pro_?micro|feather|_mini\b|"
+    r"usblc6|prtr5v0|tpd\d|esd|tvs", re.I)
 
 
 def _base(net):
@@ -60,9 +66,11 @@ def is_supply(net, power_pins=None):
     base = _base(net)
     if is_ground(net) or NOT_SUPPLY.search(base):
         return False
+    named = base.startswith(("+", "-")) or "_+" in base or bool(SUPPLY_TOKEN.search(base))
     if power_pins is not None:
-        return net in power_pins
-    return base.startswith(("+", "-")) or "_+" in base or bool(SUPPLY_TOKEN.search(base))
+        # feeds a power_in pin AND looks like a rail (or is an auto-named net, e.g. Net-(U3-VOUT))
+        return net in power_pins and (named or base.startswith("NET-("))
+    return named
 
 
 def _merge_bridged(comps, nets):
@@ -100,17 +108,28 @@ def check(comps, nets, meta=None):
     sink_pins = meta.get("sink_pins") or {}
     no_board = meta.get("no_board") or set()
     connectors = meta.get("connectors") or set()
+    gnd_pins = meta.get("gnd_pins") or set()
+    leds = meta.get("leds") or set()
+    resistors = meta.get("resistors") or set()
+    testbench = bool(meta.get("testbench"))
     val = {r: v for r, v, _ in comps}
+    fpname = {r: (f.split(":", 1)[-1]) for r, _v, f in comps}
+    powered = set().union(*power_pins.values()) if power_pins else set()
 
     def off_board(ref):
         return bool(OFF_BOARD.match(ref)) or ref in connectors
 
     def real_resistor(ref):
-        return bool(RES_REF.match(ref)) and not ZERO_OHM.match(val.get(ref, ""))
+        return (bool(RES_REF.match(ref)) or ref in resistors) and not ZERO_OHM.match(val.get(ref, ""))
+
+    def is_led(ref):
+        if ref in powered:              # addressable LEDs (WS2812...) have supply pins
+            return False
+        return ref in leds or (bool(LED_REF.match(ref)) and "LED" in val.get(ref, "").upper())
 
     refs_on = {n: {p.split(".")[0] for p in nodes} for n, nodes in nets}
     supplies = [n for n in refs_on if is_supply(n, power_pins)]
-    grounds = {n for n in refs_on if is_ground(n)}
+    grounds = {n for n in refs_on if is_ground(n) or n in gnd_pins}
     # Pull-up targets: real rails plus anything *named* like a supply (e.g. CSIA_I2C_VCC,
     # a connector-fed rail with no power_in pin on the board).
     pullup_rails = set(supplies) | {n for n in refs_on if is_supply(n)}
@@ -134,7 +153,10 @@ def check(comps, nets, meta=None):
     # If *no* part has a footprint it is a simulation-only schematic: report it once.
     board_parts = [r for r, _v, _f in comps if r not in no_board]
     missing = [ref for ref, _v, fp in comps if not fp and ref not in no_board]
-    if len(missing) > 3 and len(missing) == len(board_parts):
+    if testbench or (len(missing) > 3 and len(missing) == len(board_parts)):
+        if missing:
+            add("footprint", "(all parts)" if len(missing) == len(board_parts) else "(simulation parts)", "low")
+    elif False:
         add("footprint", "(all parts)", "low")
     else:
         for ref in missing:
@@ -156,19 +178,23 @@ def check(comps, nets, meta=None):
                 add("floating", ref, "medium")
 
     # led_resistor: LED whose non-ground nets contain no real series resistor
-    for ref, value, _fp in comps:
-        if LED_REF.match(ref) and "LED" in value.upper():
+    for ref, _value, _fp in comps:
+        if is_led(ref):
             led_nets = [n for n, refs in refs_on.items() if ref in refs and n not in grounds]
             if not any(real_resistor(x) for n in led_nets for x in group_refs[find(n)]):
                 # Open-collector / current-sink driver (LED driver, PMIC): often
                 # constant-current, so only ask the designer to confirm.
                 sink = any(sink_pins.get(n, set()) - {ref} for n in led_nets)
-                add("led_resistor", ref, "low" if sink else "high")
+                # Series LED string (LED wired to another LED): normally driven by a
+                # constant-current LED driver.
+                string = any(is_led(x) for n in led_nets for x in refs_on[n] if x != ref)
+                add("led_resistor", ref, "low" if (sink or string) else "high")
 
     # decoupling: rail with fewer capacitors-to-GND than ICs powered from it
-    for rail in supplies:
+    for rail in ([] if testbench else supplies):     # SPICE testbenches have no real rails
         ics = [x for x in refs_on[rail] if IC_REF.match(x)
-               and (power_pins is None or x in power_pins.get(rail, ()))]
+               and (power_pins is None or x in power_pins.get(rail, ()))
+               and not NOT_DECOUPLED.search(f"{val.get(x, '')} {fpname.get(x, '')}")]
         caps = [x for x in refs_on[rail] if CAP_REF.match(x) and x in on_gnd]
         if ics and len(caps) < len(ics):
             add("decoupling", rail, "high")

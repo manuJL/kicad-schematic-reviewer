@@ -118,7 +118,7 @@ EXPLAIN = {
 
 LOW_HINT = {
     "i2c_pullup": "line leaves the board; make sure pull-ups exist on the other side",
-    "led_resistor": "driven by an open-collector/sink pin; OK if the driver is constant-current",
+    "led_resistor": "LED string or open-collector/sink drive; OK if the driver is constant-current",
     "footprint": "no part has a footprint: simulation-only schematic?",
 }
 

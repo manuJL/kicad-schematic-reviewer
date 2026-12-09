@@ -5,7 +5,7 @@
 [![Model on Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Model-1Manu%2Fkicad--reviewer--qwen2.5--3b-yellow)](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b)
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 ![KiCad](https://img.shields.io/badge/KiCad-8%20%7C%209%20%7C%2010-314cb6)
-![Tests](https://img.shields.io/badge/tests-15%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-20%20passing-brightgreen)
 ![License](https://img.shields.io/badge/code-MIT-green)
 
 ```text
@@ -43,7 +43,8 @@ KiCad's built-in ERC focuses on electrical pin conflicts. These are the "forgot 
   - They read KiCad's **pin types**: a rail is a net that feeds `power_in` pins, and an IC counts toward a rail only through its power pins.
   - Nets bridged by **0 Ω resistors or 2-pin jumpers** are followed, but a 0 Ω part never counts as a pull-up or series resistor.
   - **Simulation sources, DNP and "exclude from board" parts** are skipped, and intentional **no-connect flags** are respected.
-  - Findings that may be fine get **`low`** severity with a hint. Examples: an I2C bus that leaves the board through a connector (the pull-ups may be on the other side), or an LED driven by a current-sink pin.
+  - Findings that may be fine get **`low`** severity with a hint. Examples: an I2C bus that leaves the board through a connector (the pull-ups may be on the other side), or an LED string or LED driven by a current-sink pin.
+  - LEDs, resistors and connectors are recognised from the KiCad **symbol library and footprint**, not only the reference letter. Dev-board modules (Pico, XIAO, SuperMini) and ESD arrays aren't counted as chips needing decoupling, and SPICE testbenches are recognised.
 - **The model is the extensible layer.** It was trained end to end on the same task. Future versions add checks that are hard to express as rules (component values, datasheet requirements, explanations).
   It is only called when the board fits its training context (about 1,100 tokens); larger boards are reviewed by the rules alone, with a note.
 
@@ -66,27 +67,39 @@ In the v1 data generator every IC and every decoupling capacitor shares the same
 Checked on 5,000 freshly generated boards, the v2 labels agree with the rule engine **100%**, so every label can be learned. Retraining v2 is on the roadmap.
 
 ## Real boards
-Synthetic tests aren't enough, so the rules were also run on **35 real projects: KiCad's official demos** ([gitlab.com/kicad/code/kicad › demos](https://gitlab.com/kicad/code/kicad/-/tree/master/demos)).
-They range from 1 to 1,507 parts and include an NVIDIA Jetson baseboard, a Raspberry Pi CM5 carrier and a VME board.
+Synthetic tests aren't enough, so the rules were checked on **67 real KiCad boards**:
+- **35 official KiCad demo projects** ([gitlab.com/kicad/code/kicad › demos](https://gitlab.com/kicad/code/kicad/-/tree/master/demos)), from 1 to 1,507 parts, including an NVIDIA Jetson baseboard, a Raspberry Pi CM5 carrier and a VME board
+- **32 boards from 12 open-hardware GitHub projects**: RP2040 design guide, Castor & Pollux, OLIMEX ESP32-PoE, PicoDVI, Corne and Piantor keyboards, EnvOpenPico, rp2040-dmxsun, upsy-desky, tokay-lite, TheTick
+
 ```bash
-python scripts/eval_real.py /path/to/kicad/demos --details
+python scripts/eval_real.py /path/to/kicad/projects --details
 ```
-Tuning on these boards removed whole classes of false alarms:
-- SPI `SCLK` mistaken for I2C `SCL`
-- rails named `P3V3`, `+3V3_PI` or `VIN` not recognised
-- I2C pull-ups placed behind 0 Ω links
-- signal nets named after their voltage (`I2C0_SCL_1V8`) treated as rails
-- buses that leave through connectors flagged as errors
+Every high/medium finding was **checked by hand** against the netlist. Tuning removed whole classes of false alarms:
+- SPI `SCLK` read as I2C `SCL`
+- rails named `P3V3` or `VIN` not recognised
+- pull-ups behind 0 Ω links
+- dev-board modules (Pico, SuperMini) and ESD arrays counted as chips
+- isolated grounds (`/GND_1+2`)
+- intentional no-connect flags flagged as floating pins
+- SPICE testbenches treated as boards
 
-**After tuning there are no high-severity I2C, LED or floating-pin findings on any of the 35 boards.** What remains:
-
-| Severity | Findings | What they are |
+| | Before tuning | **Now** |
 |---|---|---|
-| high | 17 × `decoupling` | Rails with fewer capacitors than the ICs they power. Mostly simulation demos (op-amps without supply caps) and older designs that share one capacitor across several chips. Worth a look on a real board. |
-| medium | 33 × `footprint` | Parts without footprints in simulation demos |
-| low | 28 × `i2c_pullup`, 11 × `footprint`, 1 × `led_resistor` | "Please verify": I2C buses that leave the board, simulation-only schematics, an RGB LED driven by a PMIC's current sinks |
+| High/medium findings on the 67 boards | 74 | **15** |
+| …useful (real problem or reasonable check) | 14 (19%) | **14 (93%)** |
 
-The model is skipped on 14 of the 35 boards because they're larger than its training context.
+The 15 findings now are 14 × `decoupling` and 1 × `led_resistor`. They include:
+- EEPROMs with no capacitor (rp2040-dmxsun I/O boards)
+- a buffer with no capacitor (Sofle keyboard)
+- a power mux input with no capacitor (One-Air-Max)
+- an LED fed through a 0 Ω link (TinyTapeout demo)
+
+The one false alarm is a battery-holder rail whose capacitor returns to `BAT-` instead of ground.
+
+**Deliberately broken boards are caught.** In a separate test the verifier removed decoupling caps, I2C pull-ups and LED resistors, blanked footprints and left reset pins floating; each was detected.
+**Fuzzing** (empty, malformed, binary, unicode or huge netlists, plus 200 random mutations of real boards) produces no crashes, only clear format errors.
+
+The model is skipped on boards larger than its training context (14 of the 35 demos).
 
 ## Quick start
 No dependencies: standard-library Python only, so it also runs inside KiCad's bundled Python.
@@ -138,7 +151,7 @@ training/          train_kicad_free.py (v1, the published model), train_kicad_v2
 scripts/           eval_rules.py (synthetic test set), eval_real.py (real KiCad projects), build_pcm.py
 examples/          esp32_sensor_board.xml (KiCad XML with 5 planted bugs), sample_netlist.txt
 data/              test.jsonl (300 held-out boards), base/finetuned scores
-tests/             15 unit tests: python -m unittest discover -s tests
+tests/             20 unit tests: python -m unittest discover -s tests
 ```
 
 ## Training (v1)
@@ -148,10 +161,10 @@ It ran for 2 epochs with max length 1,536, entirely on the **free Colab T4**, wi
 Details: [model card](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b).
 
 ## Limitations
-- The **rules** are tuned on 35 real boards; the **model** has only been trained and tested on synthetic netlists.
+- The **rules** are verified on 67 real boards; the **model** has only been trained and tested on synthetic netlists.
 - The model's 1,536-token context is too small for most real schematics (the rules have no limit).
 - Some heuristics still depend on names and reference prefixes: `SDA/SCL`, `RESET/EN/BOOT`, `U/IC`, `R`, `C`, `D/LED`. Supply detection uses pin types when available.
-- `decoupling` counts capacitors per rail; it can't check placement or values.
+- `decoupling` counts capacitors per rail: it notices when a rail has fewer caps than ICs, not which IC lacks one, and it can't check placement or values. Removing most (but not all) caps from a well-decoupled rail goes unnoticed.
 - Five rules only. This is a pre-flight checklist, not a replacement for ERC/DRC or a human review.
 
 ## Roadmap
@@ -159,7 +172,7 @@ Details: [model card](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b).
 - [x] Rule engine, KiCad XML converter, CLI, tests
 - [x] Schematic Editor hook, PCB toolbar plugin, PCM package
 - [x] v2 labels (per-rail decoupling)
-- [x] Rules tuned and evaluated on 35 real KiCad projects
+- [x] Rules tuned and hand-verified on 67 real KiCad boards (93% of high/medium findings useful)
 - [ ] Retrain the model on v2 labels and on real boards labelled by the rule engine
 - [ ] More checks (USB-C, crystals, regulators, protection)
 - [ ] KiCad IPC API plugin (KiCad 11)

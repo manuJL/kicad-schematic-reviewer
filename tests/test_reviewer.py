@@ -97,6 +97,40 @@ class TestReviewer(unittest.TestCase):
         nets = [("+3V3", ["D1.1", "JP1.1"]), ("GND", ["D1.2", "JP1.3", "R9.1"]), ("A", ["JP1.2", "R9.2"])]
         self.assertIn("led_resistor", [i["rule"] for i in check(comps, nets)])
 
+    def test_led_string_is_low(self):
+        comps = [("D1", "LED", "fp"), ("D2", "LED", "fp"), ("U1", "LED_driver", "fp")]
+        nets = [("A", ["U1.1", "D1.2"]), ("B", ["D1.1", "D2.2"]), ("GND", ["D2.1", "U1.2"])]
+        sev = {i["ref"]: i["severity"] for i in check(comps, nets) if i["rule"] == "led_resistor"}
+        self.assertEqual(sev, {"D1": "low", "D2": "low"})
+
+    def test_led_detected_by_footprint(self):
+        xml = ('<export version="E"><components><comp ref="D3"><value>Yellow</value>'
+               '<footprint>LED_SMD:LED_0603_1608Metric</footprint><libsource lib="x" part="LED_Small"/></comp>'
+               '<comp ref="R18"><value>0R</value><footprint>Resistor_SMD:R_0402</footprint></comp></components>'
+               '<nets><net name="+1V8"><node ref="R18" pin="1"/></net><net name="N"><node ref="D3" pin="2"/>'
+               '<node ref="R18" pin="2"/></net><net name="GND"><node ref="D3" pin="1"/></net></nets></export>')
+        comps, nets, meta = load(_tmp(xml, ".xml"))
+        self.assertEqual(check(comps, nets, meta),
+                         [{"rule": "led_resistor", "ref": "D3", "severity": "high"}])
+
+    def test_module_not_counted_as_ic(self):
+        comps = [("U1", "RaspberryPi_Pico", "MCU_RaspberryPi:RPi_Pico_SMD"), ("U2", "ESP32-WROOM-32", "fp")]
+        nets = [("VCC", ["U1.39", "U2.2"]), ("GND", ["U1.3", "U2.1"])]
+        self.assertEqual([(i["rule"], i["ref"]) for i in check(comps, nets)], [("decoupling", "VCC")])
+        comps2 = [comps[0], ("C1", "100n", "fp"), comps[1]]
+        nets2 = [("VCC", ["U1.39", "U2.2", "C1.1"]), ("GND", ["U1.3", "U2.1", "C1.2"])]
+        self.assertEqual(check(comps2, nets2), [])  # Pico ignored, 1 cap for the WROOM
+
+    def test_malformed_and_binary_input(self):
+        with self.assertRaises(NetlistFormatError):
+            load(_tmp("<export><components>", ".xml"))
+        with self.assertRaises(NetlistFormatError):
+            load(_tmp("\x00\x01binary", ".bin"))
+
+    def test_en_inside_signal_name_is_not_critical(self):
+        self.assertEqual(check([("U1", "MCU", "fp")], [("/UART_TX_EN", ["U1.4"])]), [])
+        self.assertEqual(len(check([("U1", "MCU", "fp")], [("unconnected-(U1-CHIP_PU-Pad3)", ["U1.3"])])), 1)
+
     def test_bad_ai_output_is_sanitised(self):
         junk = [{"rule": "floating", "ref": "U5", "severity": None},
                 {"rule": "floating", "ref": "U5", "severity": "high"},
