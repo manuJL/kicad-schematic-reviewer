@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Hand-written example in the KiCad XML netlist format (same as kicad-cli "sch export netlist" with format kicadxml).
      Planted mistakes: U3 has no footprint, SCL has no pull-up, D1 has no series resistor,
-     ESP32 EN pin is unconnected, and +3V3 has 3 ICs but only 2 decoupling caps. -->
+     ESP32 EN pin is unconnected, and +3V3 feeds 2 ICs (U1, U2) but has only 1 decoupling cap. -->
 <export version="E">
   <design><source>esp32_sensor_board.kicad_sch</source><tool>Eeschema 8.0</tool></design>
   <components>
@@ -14,12 +14,13 @@
     <comp ref="D1"><value>LED_Green</value><footprint>LED_SMD:LED_0805_2012Metric</footprint></comp>
   </components>
   <nets>
-    <net code="1" name="+3V3"><node ref="U1" pin="2"/><node ref="U2" pin="1"/><node ref="U3" pin="2"/><node ref="C1" pin="1"/><node ref="C2" pin="1"/><node ref="R1" pin="2"/></net>
-    <net code="2" name="GND"><node ref="U1" pin="1"/><node ref="U2" pin="2"/><node ref="U3" pin="1"/><node ref="C1" pin="2"/><node ref="C2" pin="2"/><node ref="D1" pin="2"/></net>
-    <net code="3" name="/I2C_SDA"><node ref="U1" pin="33"/><node ref="U2" pin="4"/><node ref="R1" pin="1"/></net>
-    <net code="4" name="/I2C_SCL"><node ref="U1" pin="36"/><node ref="U2" pin="3"/></net>
-    <net code="5" name="/STATUS_LED"><node ref="U1" pin="24"/><node ref="D1" pin="1"/></net>
-    <net code="6" name="unconnected-(U1-EN-Pad3)"><node ref="U1" pin="3"/></net>
-    <net code="7" name="unconnected-(U1-IO0-Pad25)"><node ref="U1" pin="25"/></net>
+    <net code="1" name="+3V3"><node ref="U1" pin="2" pintype="power_in"/><node ref="U2" pin="1" pintype="power_in"/><node ref="U3" pin="2" pintype="power_out"/><node ref="C1" pin="1" pintype="passive"/><node ref="R1" pin="2" pintype="passive"/></net>
+    <net code="8" name="+5V"><node ref="U3" pin="3" pintype="power_in"/><node ref="C2" pin="1" pintype="passive"/></net>
+    <net code="2" name="GND"><node ref="U1" pin="1" pintype="power_in"/><node ref="U2" pin="2" pintype="power_in"/><node ref="U3" pin="1" pintype="power_in"/><node ref="C1" pin="2" pintype="passive"/><node ref="C2" pin="2" pintype="passive"/><node ref="D1" pin="2" pintype="passive"/></net>
+    <net code="3" name="/I2C_SDA"><node ref="U1" pin="33" pintype="bidirectional"/><node ref="U2" pin="4" pintype="bidirectional"/><node ref="R1" pin="1" pintype="passive"/></net>
+    <net code="4" name="/I2C_SCL"><node ref="U1" pin="36" pintype="bidirectional"/><node ref="U2" pin="3" pintype="bidirectional"/></net>
+    <net code="5" name="/STATUS_LED"><node ref="U1" pin="24" pintype="bidirectional"/><node ref="D1" pin="1" pintype="passive"/></net>
+    <net code="6" name="unconnected-(U1-EN-Pad3)"><node ref="U1" pin="3" pintype="bidirectional"/></net>
+    <net code="7" name="unconnected-(U1-IO0-Pad25)"><node ref="U1" pin="25" pintype="bidirectional"/></net>
   </nets>
 </export>

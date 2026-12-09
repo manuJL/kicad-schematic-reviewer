@@ -11,8 +11,8 @@ from reviewer.rules import check  # noqa: E402
 
 class TestReviewer(unittest.TestCase):
     def test_kicad_xml_example(self):
-        comps, nets = load(os.path.join(ROOT, "examples/esp32_sensor_board.xml"))
-        found = {(i["rule"], i["ref"]) for i in check(comps, nets)}
+        comps, nets, meta = load(os.path.join(ROOT, "examples/esp32_sensor_board.xml"))
+        found = {(i["rule"], i["ref"]) for i in check(comps, nets, meta)}
         self.assertEqual(found, {("footprint", "U3"), ("i2c_pullup", "/I2C_SCL"),
                                  ("led_resistor", "D1"), ("floating", "U1"),
                                  ("decoupling", "+3V3")})

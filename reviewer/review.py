@@ -33,12 +33,22 @@ def export_xml(sch_path):
     return out
 
 
-def review_netlist(comps, nets, use_llm=True):
+# The model was trained with a 1,536-token context (prompt + answer). Rough estimate:
+# ~3.5 characters per token for netlist text; keep room for the system prompt and answer.
+MAX_MODEL_TOKENS = 1100
+
+
+def review_netlist(comps, nets, use_llm=True, meta=None):
     """Rules are authoritative; the model adds anything the rules did not report."""
-    issues = [dict(i, source="rules") for i in check(comps, nets)]
+    issues = [dict(i, source="rules") for i in check(comps, nets, meta)]
     notes = []
+    text = to_text(comps, nets)
+    if use_llm and len(text) / 3.5 > MAX_MODEL_TOKENS:
+        notes.append(f"Board too large for the AI model (~{int(len(text) / 3.5)} tokens; it was trained "
+                     f"on boards up to ~{MAX_MODEL_TOKENS}). Rules only.")
+        use_llm = False
     if use_llm:
-        llm = ask_model(to_text(comps, nets))
+        llm = ask_model(text)
         if llm is None:
             notes.append("AI model unavailable (is Ollama running with 'kicad-reviewer'?). Rules only.")
         else:
@@ -57,8 +67,8 @@ def review_netlist(comps, nets, use_llm=True):
 def review_path(path, use_llm=True):
     if path.endswith(".kicad_sch"):
         path = export_xml(path)
-    comps, nets = load(path)
-    return review_netlist(comps, nets, use_llm)
+    comps, nets, meta = load(path)
+    return review_netlist(comps, nets, use_llm, meta)
 
 
 EXPLAIN = {
@@ -70,12 +80,19 @@ EXPLAIN = {
 }
 
 
+LOW_HINT = {
+    "i2c_pullup": "line leaves the board; make sure pull-ups exist on the other side",
+    "led_resistor": "driven by an open-collector/sink pin; OK if the driver is constant-current",
+    "footprint": "no part has a footprint: simulation-only schematic?",
+}
+
+
 def format_report(issues, notes=()):
     lines = list(notes)
     if not issues:
         lines.append("No issues found.")
     for i in issues:
-        hint = EXPLAIN.get(i["rule"], "")
+        hint = (LOW_HINT.get(i["rule"]) if i["severity"] == "low" else None) or EXPLAIN.get(i["rule"], "")
         lines.append(f"[{i['severity'].upper():6}] {i['rule']:13} {i['ref']:14} ({i['source']}) - {hint}")
     return "\n".join(lines)
 

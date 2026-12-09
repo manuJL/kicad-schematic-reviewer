@@ -16,14 +16,26 @@ KEEP_UNCONNECTED = re.compile(r"RESET|RST|\bEN\b|BOOT", re.I)
 
 
 def parse_kicad_xml(path):
-    """Return (comps, nets): comps = [(ref, value, footprint)], nets = [(name, ["REF.PIN", ...])]."""
+    """Return (comps, nets, meta).
+
+    comps = [(ref, value, footprint)], nets = [(name, ["REF.PIN", ...])],
+    meta  = {"power_pins": {net: {refs with a power_in pin on it}},
+             "sink_pins":  {net: {refs with an open-collector/open-emitter pin on it}},
+             "no_board":   {refs that never get a footprint: simulation sources, DNP,
+                            "exclude from board"}}
+    (KiCad writes pin types and properties into the XML; the compact text format has none.)
+    """
     root = ET.parse(path).getroot()
-    comps = []
+    comps, no_board = [], set()
     for c in root.iter("comp"):
         value = (c.findtext("value") or "").strip().replace(" ", "_")
         footprint = (c.findtext("footprint") or "").strip()
         comps.append((c.get("ref"), value, footprint))
-    nets = []
+        props = {p.get("name"): p.get("value") for p in c.iter("property")}
+        if (props.get("Sim.Device") in ("V", "I") or "exclude_from_board" in props
+                or "dnp" in props):
+            no_board.add(c.get("ref"))
+    nets, power_pins, sink_pins = [], {}, {}
     nets_el = root.find("nets")
     for n in (nets_el.iter("net") if nets_el is not None else []):
         name = n.get("name") or ""
@@ -31,7 +43,14 @@ def parse_kicad_xml(path):
         if name.startswith("unconnected-") and not KEEP_UNCONNECTED.search(name):
             continue
         nets.append((name, nodes))
-    return comps, nets
+        types = [(x.get("ref"), x.get("pintype") or "") for x in n.iter("node")]
+        pw = {r for r, t in types if t.startswith("power_in")}
+        sk = {r for r, t in types if t.startswith(("open_collector", "open_emitter"))}
+        if pw:
+            power_pins[name] = pw
+        if sk:
+            sink_pins[name] = sk
+    return comps, nets, {"power_pins": power_pins, "sink_pins": sink_pins, "no_board": no_board}
 
 
 def parse_text(text):
@@ -65,10 +84,10 @@ def to_text(comps, nets):
 
 
 def load(path):
-    """Load a .xml / .net (XML) netlist or a compact .txt netlist."""
+    """Load a .xml / .net (XML) netlist or a compact .txt netlist -> (comps, nets, meta or None)."""
     with open(path, encoding="utf-8", errors="replace") as f:
         head = f.read(200).lstrip()
     if head.startswith("<"):
         return parse_kicad_xml(path)
     with open(path, encoding="utf-8") as f:
-        return parse_text(f.read())
+        return (*parse_text(f.read()), None)

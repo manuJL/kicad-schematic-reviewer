@@ -16,7 +16,8 @@ from reviewer.convert import parse_kicad_xml  # noqa: E402
 from reviewer.review import format_report, review_netlist  # noqa: E402
 
 xml_in, out_base = sys.argv[1], sys.argv[2]
-issues, notes = review_netlist(*parse_kicad_xml(xml_in))
+comps, nets, meta = parse_kicad_xml(xml_in)
+issues, notes = review_netlist(comps, nets, meta=meta)
 report = format_report(issues, notes)
 with open(out_base + "_review.txt", "w", encoding="utf-8") as f:
     f.write(report + "\n")
