@@ -1,0 +1,6 @@
+{
+  "model": "finetuned",
+  "n": 300,
+  "json_valid": 1.0,
+  "exact_match": 0.8833333333333333
+}

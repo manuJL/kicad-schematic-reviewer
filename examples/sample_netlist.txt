@@ -1,0 +1,21 @@
+COMPONENTS:
+C3 0.1uF fp=Capacitor_SMD:C_0603_1608Metric
+C1 10uF fp=Capacitor_SMD:C_0603_1608Metric
+R1 4.7k fp=Resistor_SMD:R_0603_1608Metric
+C2 10uF fp=Capacitor_SMD:C_0603_1608Metric
+R2 2.2k fp=Resistor_SMD:R_0603_1608Metric
+U2 24LC256 fp=<none>
+D1 LED fp=LED_SMD:LED_0805_2012Metric
+U3 CH340G fp=Package_SO:SOIC-16_3.9x9.9mm_P1.27mm
+R4 10k fp=Resistor_SMD:R_0603_1608Metric
+R3 1k fp=Resistor_SMD:R_0603_1608Metric
+U1 ATmega328P fp=Package_QFP:TQFP-32_7x7mm_P0.8mm
+NETS:
+EN: U1.29 R4.1
+Net-(D1-A): R3.2 D1.1
+GND: U1.16 U2.9 U3.14 C1.2 C2.2 C3.2 D1.2
+/SDA: U1.27 U2.20 U3.20 R1.1
+/SCL: U1.28 U2.21 U3.21 R2.1
+LED_CTRL: U1.32 R3.1
+GPIO18: U2.45 U3.52
++3V3: U1.2 U2.8 U3.7 C1.1 C2.1 C3.1 R1.2 R2.2 R4.2
