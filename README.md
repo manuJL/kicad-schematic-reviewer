@@ -95,7 +95,7 @@ Every high/medium finding was **checked by hand** against the netlist. Tuning re
 - intentional no-connect flags flagged as floating pins
 - SPICE testbenches treated as boards
 
-| | Before tuning | **Now** |
+| | Before tuning | **After tuning (same 67 boards)** |
 |---|---|---|
 | High/medium findings on the 67 boards | 74 | **15** |
 | …useful (real problem or reasonable check) | 14 (19%) | **14 (93%)** |
@@ -107,6 +107,17 @@ The 15 findings now are 14 × `decoupling` and 1 × `led_resistor`. They include
 - an LED fed through a 0 Ω link (TinyTapeout demo)
 
 The one false alarm is a battery-holder rail whose capacitor returns to `BAT-` instead of ground.
+
+> ⚠️ **Honest caveat: the 93% is an in-sample number.** These 67 boards were also the boards the rules were tuned on.
+> In December 2026 an independent hand audit checked the rule engine on a **different** sample: 107 KiCad projects from 30 other GitHub repos, mostly hobby boards.
+> There, only **about 40% of the natural high/medium findings were correct**. The main causes:
+> - dev-board modules and breakouts (nice!nano, Teensy, XIAO, sensor breakouts) treated as bare chips
+> - rail names such as `D+3V3` or `V_SYS` not recognised
+> - signal nets such as `LCD_RST` treated as a chip's reset pin
+> - test, demo, simulation and library folders counted as real boards
+>
+> Fixes for all of these are in development and will ship in the next release, together with a fresh precision number measured on unseen boards.
+> Until then, treat the findings as a **checklist to verify**, not as verdicts.
 
 **Deliberately broken boards are caught.** In a separate test the verifier removed decoupling caps, I2C pull-ups and LED resistors, blanked footprints and left reset pins floating; each was detected.
 **Fuzzing** (empty, malformed, binary, unicode or huge netlists, plus 200 random mutations of real boards) produces no crashes, only clear format errors.
@@ -216,6 +227,9 @@ python scripts/build_pcm.py                          # plugin package for KiCad'
 Standard library only: please keep it that way, since the plugin runs inside KiCad's bundled Python.
 
 ## Changelog
+- **In progress (Dec 2026):**
+  - Independent held-out audit of the rule engine (about 40% precision on unseen hobby boards, see "Real boards"). Fixes: module/breakout detection, wider rail detection, reset pins matched by pin name, addressable LEDs, skipping non-board folders.
+  - A training dataset built from real KiCad boards for the next model.
 - **0.2.0** (2026-12):
   - Rules tuned and hand-verified on 67 real KiCad boards (93% of high/medium findings useful, up from 19%)
   - Pin-type rail detection, connector/LED/resistor detection from libraries and footprints, `low` severity
@@ -241,7 +255,7 @@ It ran for 2 epochs with max length 1,536, entirely on the **free Colab T4**, wi
 Details: [model card](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b).
 
 ## Limitations
-- The **rules** are verified on 67 real boards; the **model** has only been trained and tested on synthetic netlists.
+- The **rules** reach 93% useful findings on their 67-board tuning set but about 40% on an unseen sample of hobby boards (fixes in progress). The **model** has only been trained on synthetic netlists.
 - The model's 1,536-token context is too small for most real schematics (the rules have no limit).
 - Some heuristics still depend on names and reference prefixes: `SDA/SCL`, `RESET/EN/BOOT`, `U/IC`, `R`, `C`, `D/LED`. Supply detection uses pin types when available.
 - `decoupling` counts capacitors per rail: it notices when a rail has fewer caps than ICs, not which IC lacks one, and it can't check placement or values. Removing most (but not all) caps from a well-decoupled rail goes unnoticed.
@@ -252,8 +266,10 @@ Details: [model card](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b).
 - [x] Rule engine, KiCad XML converter, CLI, tests
 - [x] Schematic Editor hook, PCB toolbar plugin, PCM package
 - [x] v2 labels (per-rail decoupling)
-- [x] Rules tuned and hand-verified on 67 real KiCad boards (93% of high/medium findings useful)
-- [ ] Retrain the model on v2 labels and on real boards labelled by the rule engine
+- [x] Rules tuned and hand-verified on 67 real KiCad boards (93% useful, in-sample)
+- [x] Independent audit on unseen boards (about 40% before fixes)
+- [ ] Ship the rule fixes and publish held-out precision
+- [ ] Retrain the model on real KiCad boards (dataset in progress)
 - [ ] More checks (USB-C, crystals, regulators, protection)
 - [ ] KiCad IPC API plugin (KiCad 11)
 
