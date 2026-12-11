@@ -5,7 +5,7 @@
 [![Model on Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Model-1Manu%2Fkicad--reviewer--qwen2.5--3b-yellow)](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b)
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 ![KiCad](https://img.shields.io/badge/KiCad-8%20%7C%209%20%7C%2010-314cb6)
-![Tests](https://img.shields.io/badge/tests-20%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-29%20passing-brightgreen)
 ![License](https://img.shields.io/badge/code-MIT-green)
 
 ```text
@@ -219,7 +219,7 @@ This uses the `pcbnew` ActionPlugin (SWIG) API. It works in **KiCad 8, 9 and 10*
 
 ## Development
 ```bash
-python -m unittest discover -s tests                 # 20 unit tests
+python -m unittest discover -s tests                 # 29 tests: unit + integration + end-to-end
 python scripts/eval_rules.py                         # synthetic test set (300 boards)
 python scripts/eval_real.py /path/to/projects        # any folder of KiCad projects
 python scripts/build_pcm.py                          # plugin package for KiCad's PCM
@@ -245,7 +245,9 @@ training/          train_kicad_free.py (v1, the published model), train_kicad_v2
 scripts/           eval_rules.py (synthetic test set), eval_real.py (real KiCad projects), build_pcm.py
 examples/          esp32_sensor_board.xml (KiCad XML with 5 planted bugs), sample_netlist.txt
 data/              test.jsonl (300 held-out boards), base/finetuned scores
-tests/             20 unit tests: python -m unittest discover -s tests
+tests/             29 tests: python -m unittest discover -s tests
+                   test_reviewer.py (unit) · test_integration.py (CLI, KiCad hooks, PCM zip, pcbnew plugin,
+                   real kicad-cli export, Ollama client against a fake server)
 ```
 
 ## Training (v1)
