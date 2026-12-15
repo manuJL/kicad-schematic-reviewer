@@ -19,7 +19,8 @@ import zipfile
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 EXAMPLE = os.path.join(ROOT, "examples", "esp32_sensor_board.xml")
-DEMO = os.path.expanduser("~/Documents/kicad_plugin_test/pic_programmer")
+# a copy of KiCad's pic_programmer demo; set KICAD_DEMO_DIR to point at yours
+DEMO = os.environ.get("KICAD_DEMO_DIR") or os.path.expanduser("~/Documents/KiCad_Project/kicad_plugin_test/pic_programmer")
 KICAD_CLI = shutil.which("kicad-cli")
 try:
     import pcbnew  # noqa: F401
@@ -79,7 +80,8 @@ class TestKiCadHooks(unittest.TestCase):
             self.assertIn("decoupling", f.read())
 
     def test_pcm_package_builds_and_runs_from_zip(self):
-        r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "scripts", "build_pcm.py")],
+        build_dir = tempfile.mkdtemp()                                   # not the release in dist/
+        r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "scripts", "build_pcm.py"), build_dir],
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
         zpath = r.stdout.split("Built ", 1)[1].splitlines()[0].strip()

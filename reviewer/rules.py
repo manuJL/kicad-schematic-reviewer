@@ -181,7 +181,10 @@ def check(comps, nets, meta=None):
     for ref, _value, _fp in comps:
         if is_led(ref):
             led_nets = [n for n, refs in refs_on.items() if ref in refs and n not in grounds]
-            if not any(real_resistor(x) for n in led_nets for x in group_refs[find(n)]):
+            # the series resistor sits on the LED's signal side; a resistor elsewhere on the
+            # supply rail (e.g. an I2C pull-up) does not limit this LED's current
+            signal = [n for n in led_nets if n not in pullup_rails]
+            if not any(real_resistor(x) for n in signal for x in group_refs[find(n)]):
                 # Open-collector / current-sink driver (LED driver, PMIC): often
                 # constant-current, so only ask the designer to confirm.
                 sink = any(sink_pins.get(n, set()) - {ref} for n in led_nets)

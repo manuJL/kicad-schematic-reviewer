@@ -148,6 +148,44 @@ class TestReviewer(unittest.TestCase):
         self.assertIn("unverified", review.format_report(ai))
         review.format_report(issues)  # must not raise
 
+    def test_led_on_supply_rail_needs_its_own_resistor(self):
+        """An I2C pull-up on +5V is not the series resistor of an LED hanging off +5V."""
+        comps = [("D1", "LED", "fp"), ("U1", "MCU", "fp"), ("R1", "4k7", "fp"), ("C1", "100n", "fp")]
+        nets = [("+5V", ["D1.2", "R1.1", "U1.1", "C1.1"]), ("/LED", ["D1.1", "U1.7"]),
+                ("/SDA", ["R1.2", "U1.5"]), ("GND", ["U1.2", "C1.2"])]
+        led = [i for i in check(comps, nets) if i["rule"] == "led_resistor"]
+        self.assertEqual([(i["ref"], i["severity"]) for i in led], [("D1", "high")])
+        comps.append(("R2", "330", "fp"))                              # with a series resistor: clean
+        nets = [(n, p if n != "/LED" else ["D1.1", "R2.1"]) for n, p in nets] + [("/LED_DRV", ["R2.2", "U1.7"])]
+        self.assertEqual([i for i in check(comps, nets) if i["rule"] == "led_resistor"], [])
+
+    def test_token_estimate_counts_digits(self):
+        with open(os.path.join(ROOT, "examples/esp32_sensor_board.xml")) as f:
+            comps, nets, _ = load(os.path.join(ROOT, "examples/esp32_sensor_board.xml"))
+        text = to_text(comps, nets)
+        self.assertGreater(review.estimate_tokens(text), len(text) / 2)   # netlists: < 2 chars per token
+        self.assertEqual(review.estimate_tokens("R12 10k"), 6)              # R12, 1, 0, k -> R 1 2 1 0 k
+
+    def test_model_output_errors_are_not_reported_as_offline(self):
+        from reviewer.llm import ModelOutputError, parse_issues
+        self.assertEqual(parse_issues('{"issues": null}'), [])
+        self.assertEqual(parse_issues('x {"issues": [{"rule": "footprint", "ref": "C1"}]} {"other": 1}'),
+                         [{"rule": "footprint", "ref": "C1"}])
+        for bad in ('{"issues": [1,]}', "no json here", '{"issues": "none"}'):
+            with self.assertRaises(ModelOutputError):
+                parse_issues(bad)
+        with open(os.path.join(ROOT, "examples/sample_netlist.txt")) as f:
+            comps, nets = parse_text(f.read())
+        with mock.patch.object(review, "ask_model", side_effect=ModelOutputError("invalid JSON")):
+            _, notes = review.review_netlist(comps, nets)
+        self.assertTrue(any("not valid JSON" in n for n in notes))
+        self.assertFalse(any("unavailable" in n for n in notes))
+
+    def test_empty_netlist_is_an_error(self):
+        empty = _tmp('<?xml version="1.0"?><export version="E"><components/><nets/></export>', ".xml")
+        with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.assertEqual(review.main([empty, "--rules-only"]), 2)
+
     def test_exit_codes(self):
         ex = os.path.join(ROOT, "examples/esp32_sensor_board.xml")
         with mock.patch("sys.stdout"), mock.patch("sys.stderr"):

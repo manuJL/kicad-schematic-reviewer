@@ -56,7 +56,7 @@ KiCad's built-in ERC focuses on electrical pin conflicts. These are the "forgot 
   - Findings that may be fine get **`low`** severity with a hint. Examples: an I2C bus that leaves the board through a connector (the pull-ups may be on the other side), or an LED string or LED driven by a current-sink pin.
   - LEDs, resistors and connectors are recognised from the KiCad **symbol library and footprint**, not only the reference letter. Dev-board modules (Pico, XIAO, SuperMini) and ESD arrays aren't counted as chips needing decoupling, and SPICE testbenches are recognised.
 - **The model is an optional, extensible layer.** It was trained end to end on the same task, and future versions add checks that are hard to express as rules (component values, datasheet requirements, explanations).
-  - It's only called when the board fits its training context (about 1,100 tokens).
+  - It's only called when the board fits its training context (about 1,100 tokens, counted the way Qwen splits netlist text: every digit is its own token).
   - Its findings are kept only if they name a known rule and a part or net that exists on the board.
   - They are shown as **`low`, "AI suggestion (unverified)"**, because the v1 model doesn't yet generalise to real boards (see [below](#the-ai-model-on-real-boards)).
 
@@ -81,7 +81,7 @@ Checked on 5,000 freshly generated boards, the v2 labels agree with the rule eng
 ## Real boards
 Synthetic tests aren't enough, so the rules were checked on **67 real KiCad boards**:
 - **35 official KiCad demo projects** ([gitlab.com/kicad/code/kicad › demos](https://gitlab.com/kicad/code/kicad/-/tree/master/demos)), from 1 to 1,507 parts, including an NVIDIA Jetson baseboard, a Raspberry Pi CM5 carrier and a VME board
-- **32 boards from 12 open-hardware GitHub projects**: RP2040 design guide, Castor & Pollux, OLIMEX ESP32-PoE, PicoDVI, Corne and Piantor keyboards, EnvOpenPico, rp2040-dmxsun, upsy-desky, tokay-lite, TheTick
+- **32 boards from 12 open-hardware projects** (not listed, so they can stay a fair test set)
 
 ```bash
 python scripts/eval_real.py /path/to/kicad/projects --details
@@ -109,7 +109,7 @@ The 15 findings now are 14 × `decoupling` and 1 × `led_resistor`. They include
 The one false alarm is a battery-holder rail whose capacitor returns to `BAT-` instead of ground.
 
 > ⚠️ **Honest caveat: the 93% is an in-sample number.** These 67 boards were also the boards the rules were tuned on.
-> In December 2026 an independent hand audit checked the rule engine on a **different** sample: 107 KiCad projects from 30 other GitHub repos, mostly hobby boards.
+> In December 2026 an independent hand audit checked the rule engine on a **different** sample: 107 unseen KiCad projects, mostly hobby boards.
 > There, only **about 40% of the natural high/medium findings were correct**. The main causes:
 > - dev-board modules and breakouts (nice!nano, Teensy, XIAO, sensor breakouts) treated as bare chips
 > - rail names such as `D+3V3` or `V_SYS` not recognised
@@ -122,10 +122,12 @@ The one false alarm is a battery-holder rail whose capacitor returns to `BAT-` i
 **Deliberately broken boards are caught.** In a separate test the verifier removed decoupling caps, I2C pull-ups and LED resistors, blanked footprints and left reset pins floating; each was detected.
 **Fuzzing** (empty, malformed, binary, unicode or huge netlists, plus 200 random mutations of real boards) produces no crashes, only clear format errors.
 
-The model is skipped on boards larger than its training context (14 of the 35 demos).
+The model is skipped on boards larger than its training context.
+
+> ⚠️ **Correction (Dec 2026):** up to v0.2.0 the size check estimated tokens as characters ÷ 3.5. Netlists are dense (every digit is a separate token), so real counts are more than 2× higher. Many boards that were sent to the model, including most of the 21 demos below, were therefore larger than anything it was trained on. The size check now counts tokens properly; the results below are kept as measured.
 
 ## The AI model on real boards
-The v1 model was trained only on synthetic netlists, so it was also run on the **21 KiCad demo boards that fit its context**:
+The v1 model was trained only on synthetic netlists, so it was also run on **21 KiCad demo boards** (the ones the old, too-low size estimate let through):
 
 | | Result |
 |---|---|
@@ -227,6 +229,12 @@ python scripts/build_pcm.py                          # plugin package for KiCad'
 Standard library only: please keep it that way, since the plugin runs inside KiCad's bundled Python.
 
 ## Changelog
+- **Unreleased (main):**
+  - Token estimate fixed (it was more than 2× too low, so oversized boards reached the model)
+  - `led_resistor`: an LED hanging off a supply rail is no longer "limited" by an unrelated resistor on that rail (e.g. an I2C pull-up)
+  - An invalid model answer is reported as such, not as "Ollama not running"
+  - An empty netlist or failed export is an error (exit 2), not "No issues found"
+  - kicad-cli gets a 5-minute timeout and an absolute path; no temp folders left behind; `.KICAD_SCH` accepted
 - **In progress (Dec 2026):**
   - Independent held-out audit of the rule engine (about 40% precision on unseen hobby boards, see "Real boards"). Fixes: module/breakout detection, wider rail detection, reset pins matched by pin name, addressable LEDs, skipping non-board folders.
   - A training dataset built from real KiCad boards for the next model.
@@ -252,7 +260,7 @@ tests/             29 tests: python -m unittest discover -s tests
 
 ## Training (v1)
 QLoRA on `unsloth/Qwen2.5-3B-Instruct-bnb-4bit` with r=32 on all attention and MLP projections (about 59.9 M trainable params).
-The data was 60k synthetic netlists with injected bugs plus 10.6k examples from `AbijahKaj/kicad-netlist-sft-dataset`.
+The data was 60k synthetic netlists with injected bugs plus 10.6k public netlist examples.
 It ran for 2 epochs with max length 1,536, entirely on the **free Colab T4**, with resumable "marathon" training (checkpoints to Drive, a time guard before the 12 h limit). The output is a LoRA adapter plus a Q4_K_M GGUF.
 Details: [model card](https://huggingface.co/1Manu/kicad-reviewer-qwen2.5-3b).
 
