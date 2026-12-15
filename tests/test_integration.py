@@ -79,6 +79,16 @@ class TestKiCadHooks(unittest.TestCase):
         with open(saved) as f:
             self.assertIn("decoupling", f.read())
 
+    def test_bom_hook_errors_are_messages_not_tracebacks(self):
+        hook = os.path.join(ROOT, "kicad_plugin", "bom_hook.py")
+        bad = os.path.join(tempfile.mkdtemp(), "bad.xml")
+        with open(bad, "w") as f:
+            f.write("<export><broken")
+        for args in ([], [bad, bad]):
+            r = subprocess.run([sys.executable, "-I", hook, *args], capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn("Traceback", r.stderr)
+
     def test_pcm_package_builds_and_runs_from_zip(self):
         build_dir = tempfile.mkdtemp()                                   # not the release in dist/
         r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "scripts", "build_pcm.py"), build_dir],

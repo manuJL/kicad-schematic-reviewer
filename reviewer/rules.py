@@ -156,8 +156,6 @@ def check(comps, nets, meta=None):
     if testbench or (len(missing) > 3 and len(missing) == len(board_parts)):
         if missing:
             add("footprint", "(all parts)" if len(missing) == len(board_parts) else "(simulation parts)", "low")
-    elif False:
-        add("footprint", "(all parts)", "low")
     else:
         for ref in missing:
             add("footprint", ref, "medium")
