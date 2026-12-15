@@ -7,7 +7,9 @@ Used to tune the rules on KiCad's official demo projects (gitlab.com/kicad/code/
 """
 import glob
 import os
+import shutil
 import sys
+import tempfile
 from collections import Counter
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -23,11 +25,14 @@ def main(root, details=False):
         if not os.path.isfile(sch):
             continue
         name = os.path.basename(sch)[:-10]
+        tmp = tempfile.mkdtemp(prefix="kicad_review_")
         try:
-            comps, nets, meta = load(export_xml(sch))
+            comps, nets, meta = load(export_xml(sch, tmp))
         except Exception as e:  # noqa: BLE001
             print(f"{name:32} export failed: {e}")
             continue
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         boards += 1
         issues = check(comps, nets, meta)
         by = Counter(f"{i['rule']}:{i['severity']}" for i in issues)
