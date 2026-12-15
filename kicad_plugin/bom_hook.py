@@ -17,8 +17,15 @@ for p in (os.path.dirname(HERE), os.path.join(HERE, "plugins"), HERE):
 from reviewer.convert import parse_kicad_xml  # noqa: E402
 from reviewer.review import format_report, review_netlist  # noqa: E402
 
+if len(sys.argv) < 3:
+    sys.exit('usage: bom_hook.py "%I" "%O"   (set this as the BOM generator command line in KiCad)')
 xml_in, out_base = sys.argv[1], sys.argv[2]
-comps, nets, meta = parse_kicad_xml(xml_in)
+try:
+    comps, nets, meta = parse_kicad_xml(xml_in)
+except Exception as e:  # noqa: BLE001   KiCad shows this text in a dialog: no traceback
+    sys.exit(f"Schematic review failed: could not read the netlist ({e})")
+if not comps:
+    sys.exit("Schematic review: the schematic has no components.")
 issues, notes = review_netlist(comps, nets, meta=meta)
 report = format_report(issues, notes)
 print(report)

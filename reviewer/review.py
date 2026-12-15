@@ -22,6 +22,7 @@ from .llm import ModelOutputError, ask_model
 from .rules import check
 
 SEVERITIES = ("low", "medium", "high")
+__version__ = "0.2.1.dev0"
 
 
 def find_kicad_cli():
@@ -167,6 +168,7 @@ def main(argv=None):
     ap.add_argument("path", help=".kicad_sch, KiCad XML netlist, or compact .txt netlist")
     ap.add_argument("--rules-only", action="store_true", help="do not call the AI model")
     ap.add_argument("--json", action="store_true", help="print JSON instead of a text report")
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("--fail-on", choices=SEVERITIES, default="low",
                     help="lowest severity that makes the exit code 1 (default: low)")
     a = ap.parse_args(argv)
